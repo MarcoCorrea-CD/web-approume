@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ROUME</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        // --- IMPORTAÇÕES DO FIREBASE (Firestore e Auth) ---
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-app.js";
+        import { 
+            getAuth, 
+            signInAnonymously, 
+            onAuthStateChanged,
+            signOut
+        } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-auth.js";
+        import { 
+            getFirestore, 
+            doc, 
+            addDoc, 
+            updateDoc,
+            deleteDoc, 
+            collection, 
+            query, 
+            where, 
+            onSnapshot,
+            serverTimestamp,
+            Timestamp // <-- NOVO: Importa Timestamp para formatar datas
+        } from "https://www.gstatic.com/firebasejs/12.4.0/firebase-firestore.js";
+
+        // --- CONFIGURAÇÃO DO FIREBASE (Seu projeto 'roume-a36a8') ---
+        const firebaseConfig = {
+          apiKey: "AIzaSyAlDfjKMBr4Ff6exn3Z3K6hRWx5V4iixxk",
+          authDomain: "roume-a36a8.firebaseapp.com",
+          projectId: "roume-a36a8",
+          storageBucket: "roume-a36a8.firebasestorage.app", 
+          messagingSenderId: "294868513267",
+          appId: "1:294868513267:web:4b59b082a0f8395830e286",
+          measurementId: "G-Z87WV531HZ"
+        };
+
+        // --- INICIALIZAÇÃO DO FIREBASE ---
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        const appId = firebaseConfig.appId;
+        
+        let userId; 
+
+        // Armazenamento de estado do aplicativo
+        let currentUser = null; 
+        let allResidences = {}; 
+        let tenantResidences = []; 
+        let tenantRequestsCache = []; 
+        let currentEditingResidenceId = null; 
+        let currentEditingRequestId = null; 
+
+        // --- ELEMENTOS DA UI ---
+        let loginPage, tenantPage, agencyPage, appHeader, headerTitle;
+        let requestModal, residenceModal, requestDetailsModal; 
+        let loginForm, requestForm, residenceForm;
+        let loginError, tenantResidenceInfo, requestList, residenceList, agencyRequestDashboard;
+        
+        // --- INICIALIZAÇÃO DA PÁGINA ---
+        window.onload = async () => {
+            // Mapeia os elementos do DOM
+            loginPage = document.getElementById('loginPage');
+            tenantPage = document.getElementById('tenantPage');
+            agencyPage = document.getElementById('agencyPage');
+            appHeader = document.getElementById('appHeader');
+            headerTitle = document.getElementById('headerTitle');
+            requestModal = document.getElementById('requestModal');
+            residenceModal = document.getElementById('residenceModal');
+            requestDetailsModal = document.getElementById('requestDetailsModal'); 
+            loginForm = document.getElementById('loginForm');
+            requestForm = document.getElementById('requestForm');
+            residenceForm = document.getElementById('residenceForm');
+            loginError = document.getElementById('loginError');
+            tenantResidenceInfo = document.getElementById('tenantResidenceInfo');
+            requestList = document.getElementById('requestList');
+            residenceList = document.getElementById('residenceList');
+            agencyRequestDashboard = document.getElementById('agencyRequestDashboard');
+
+            try {
+                await signInAnonymously(auth);
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid; 
+                        console.log("Firebase autenticado. UserID:", userId);
+                        showPage('login');
+                    } else {
+                        console.log("Usuário não autenticado.");
+                        userId = null;
+                        showPage('login'); 
+                    }
+                });
+
+                // --- EVENT LISTENERS ---
+                loginForm.addEventListener('submit', handleLogin);
+                requestForm.addEventListener('submit', handleSubmitRequest);
+                residenceForm.addEventListener('submit', handleSubmitResidence); 
+                
+                agencyRequestDashboard.addEventListener('submit', handleScheduleRequest);
+                
+                document.body.addEventListener('click', (e) => {
+                    if (e.target.matches('.logout-button')) handleLogout();
+                    
+                    if (e.target.matches('.open-request-modal')) prepareRequestModalForAdd();
+                    if (e.target.matches('.edit-request-button')) prepareRequestModalForEdit(e.target.dataset.editId);
+                    if (e.target.matches('.delete-request-button')) handleDeleteRequest(e.target.dataset.deleteId);
+                    if (e.target.closest('.view-request-details-button')) { 
+                        openRequestDetailsModal(e.target.closest('.view-request-details-button').dataset.requestId);
+                    }
+                    if (e.target.matches('.confirm-completion-button')) { 
+                        handleConfirmCompletion(e.target.dataset.requestId);
+                    }
+
+                    if (e.target.matches('.open-residence-modal')) prepareResidenceModalForAdd();
+                    if (e.target.matches('.edit-residence-button')) prepareResidenceModalForEdit(e.target.dataset.editId);
+                    if (e.target.matches('.delete-residence-button')) handleDeleteResidence(e.target.dataset.deleteId);
+                    if (e.target.matches('.change-status-button')) handleChangeStatus(e.target.dataset.requestId, e.target.dataset.newStatus);
+
+                    if (e.target.matches('.close-modal')) hideModal(e.target.closest('.modal'));
+                });
+
+            } catch (error) {
+                console.error("Erro na inicialização:", error);
+                loginError.textContent = "Erro ao carregar o app. Verifique o console.";
+                loginError.classList.remove('hidden');
+            }
+        };
+
+        // ... (Gerenciamento de Páginas, Modais, Login/Logout, getCollectionPath permanecem iguais) ...
+        function showPage(e){loginPage.classList.add("hidden"),tenantPage.classList.add("hidden"),agencyPage.classList.add("hidden"),appHeader.classList.add("hidden"),"login"===e?loginPage.classList.remove("hidden"):"tenant"===e?(tenantPage.classList.remove("hidden"),appHeader.classList.remove("hidden"),headerTitle.textContent="Portal do Inquilino"):"agency"===e&&(agencyPage.classList.remove("hidden"),appHeader.classList.remove("hidden"),headerTitle.textContent="Painel da Imobiliária")}function showModal(e){e&&e.classList.remove("hidden")}function hideModal(e){e&&(e.classList.add("hidden"),e.querySelector("form")?.reset()),e===residenceModal&&(currentEditingResidenceId=null),e===requestModal&&(currentEditingRequestId=null)}function handleLogin(e){e.preventDefault();const t=loginForm.email.value,o=loginForm.password.value;loginError.classList.add("hidden"),"inquilino@teste.com"===t&&"123"===o?(currentUser={email:t,type:"tenant"},showPage("tenant"),initDataListeners()):"imobiliaria@teste.com"===t&&"123"===o?(currentUser={email:t,type:"agency"},showPage("agency"),initDataListeners()):(loginError.textContent="Email ou senha inválidos.",loginError.classList.remove("hidden")),loginForm.reset()}function handleLogout(){currentUser=null,tenantResidenceInfo.innerHTML="",requestList.innerHTML="",residenceList.innerHTML="",agencyRequestDashboard.innerHTML="",showPage("login")}const getCollectionPath=e=>`/artifacts/${appId}/users/${userId}/${e}`;
+
+        // --- LISTENERS DE DADOS (FIRESTORE) ---
+        function initDataListeners() {
+            if (!userId) { console.error("UserID não definido."); return; }
+            const resCollection = collection(db, getCollectionPath('residences'));
+            const reqCollection = collection(db, getCollectionPath('requests'));
+
+            if (currentUser.type === 'tenant') {
+                const qRes = query(resCollection, where("tenantEmail", "==", currentUser.email));
+                onSnapshot(qRes, (s) => { tenantResidences = []; s.forEach(d => tenantResidences.push({ id: d.id, ...d.data() })); renderTenantResidence(); }, console.error);
+                const qReq = query(reqCollection, where("tenantEmail", "==", currentUser.email));
+                onSnapshot(qReq, (s) => { tenantRequestsCache = []; s.forEach(d => tenantRequestsCache.push({ id: d.id, ...d.data() })); renderTenantRequests(tenantRequestsCache); }, console.error);
+            } else if (currentUser.type === 'agency') {
+                onSnapshot(resCollection, (s) => { allResidences = {}; let r = []; s.forEach(d => { const data = d.data(); allResidences[d.id] = data; r.push({ id: d.id, ...data }); }); renderAgencyResidences(r); }, console.error);
+                onSnapshot(reqCollection, (s) => { let r = []; s.forEach(d => r.push({ id: d.id, ...d.data() })); renderAgencyRequests(r); }, console.error);
+            }
+        }
+
+        // --- LÓGICA DE RENDERIZAÇÃO ---
+
+        function formatAddress(a){if(!a)return"Endereço não cadastrado";const{rua:r,numero:n,bairro:b,quadra:q,cidade:c,estado:e,cep:p}=a;let f=`${r||'Rua não informada'}, ${n||'S/N'} - ${b||'Bairro não informado'}. ${c||'Cidade não informada'} - ${e||'UF'}`;return q&&(f+=` (Qd. ${q})`),p&&(f+=`, CEP: ${p}`),f}
+
+        // NOVO: Função para formatar Timestamp do Firebase
+        function formatTimestamp(timestamp) {
+            if (!timestamp || !(timestamp instanceof Timestamp)) return 'Data inválida';
+            return timestamp.toDate().toLocaleDateString('pt-BR');
+        }
+
+        function renderTenantResidence() {
+            const requestButton = document.querySelector('.open-request-modal');
+            if (tenantResidences.length > 0) {
+                const r = tenantResidences[0];
+                tenantResidenceInfo.innerHTML = `<h3 class="text-2xl font-semibold text-gray-800 mb-2">Minha Residência</h3><p class="text-gray-700">${formatAddress(r.address)}</p><p class="text-gray-600 text-sm mt-1">Aluguel: R$ ${r.rent}</p>`;
+                if(requestButton) requestButton.disabled = false;
+            } else {
+                tenantResidenceInfo.innerHTML = `<p class="text-center text-gray-600">Nenhuma residência vinculada ao seu email (${currentUser.email}). Por favor, entre em contato com a imobiliária.</p>`;
+                if(requestButton) requestButton.disabled = true;
+            }
+        }
+
+        function renderTenantRequests(requests) {
+            if (requests.length === 0) {
+                requestList.innerHTML = '<p class="text-center text-gray-500 mt-6">Nenhuma solicitação de reparo encontrada.</p>';
+                return;
+            }
+            requestList.innerHTML = requests.map(req => {
+                let actionButtons = '';
+                if (req.status === 'Em análise') {
+                    actionButtons = `<div class="mt-4 pt-4 border-t border-gray-200 flex justify-end gap-2">
+                        <button data-edit-id="${req.id}" class="edit-request-button inline-flex items-center gap-1 text-sm bg-blue-100 text-blue-700 py-1 px-3 rounded-lg hover:bg-blue-200 transition-colors">
+                           <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg> Editar
+                        </button>
+                        <button data-delete-id="${req.id}" class="delete-request-button inline-flex items-center gap-1 text-sm bg-red-100 text-red-700 py-1 px-3 rounded-lg hover:bg-red-200 transition-colors">
+                           <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg> Excluir
+                        </button>
+                    </div>`;
+                }
+
+                // Adiciona a data de criação
+                 const creationDate = req.createdAt ? formatTimestamp(req.createdAt) : 'N/A';
+
+                return `
+                <div data-request-id="${req.id}" class="view-request-details-button bg-white shadow-lg rounded-xl p-6 border border-gray-200 cursor-pointer hover:shadow-xl transition-shadow duration-300">
+                    <div class="flex justify-between items-center mb-3">
+                        <h4 class="text-lg font-bold text-gray-800">${req.problemType}</h4>
+                        ${getStatusBadge(req.status)}
+                    </div>
+                    <p class="text-gray-600 text-sm line-clamp-2">${req.details}</p> 
+                    <p class="text-xs text-gray-400 mt-3">Criado em: ${creationDate}</p>
+                    ${actionButtons}
+                </div>
+            `}).join('');
+        }
+
+        function renderAgencyResidences(residences) {
+             if (residences.length === 0) {
+                residenceList.innerHTML = '<p class="text-center text-gray-500 mt-6">Nenhuma residência cadastrada.</p>'; return;
+             }
+             residenceList.innerHTML = residences.map(r => `<div class="bg-white shadow-lg rounded-xl p-6 border border-gray-200"><h4 class="text-lg font-semibold text-gray-800 mb-1">${formatAddress(r.address)}</h4><p class="text-gray-600 text-sm">Inquilino: <span class="font-medium">${r.tenantEmail}</span></p><p class="text-gray-500 text-sm">Aluguel: <span class="font-medium">R$ ${r.rent}</span></p><div class="mt-5 pt-4 border-t border-gray-200 flex justify-end gap-2"><button data-edit-id="${r.id}" class="edit-residence-button inline-flex items-center gap-1 text-sm bg-blue-100 text-blue-700 py-1 px-3 rounded-lg hover:bg-blue-200 transition-colors"><svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg> Editar</button><button data-delete-id="${r.id}" class="delete-residence-button inline-flex items-center gap-1 text-sm bg-red-100 text-red-700 py-1 px-3 rounded-lg hover:bg-red-200 transition-colors"><svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg> Excluir</button></div></div>`).join('');
+        }
+
+        function renderAgencyRequests(requests) {
+             if (requests.length === 0) {
+                agencyRequestDashboard.innerHTML = '<p class="text-center text-gray-500 mt-6">Nenhuma solicitação encontrada.</p>'; return;
+             }
+             agencyRequestDashboard.innerHTML = requests.map(req => {
+                const a = allResidences[req.residenceId] ? formatAddress(allResidences[req.residenceId].address) : 'Residência não encontrada';
+                let actionUI = ''; 
+                const creationDate = req.createdAt ? formatTimestamp(req.createdAt) : 'N/A'; // Data de criação
+
+                if (req.status === 'Em análise') {
+                    actionUI = `<div class="mt-4 pt-4 border-t border-gray-200 flex justify-end gap-2">
+                        <button data-request-id="${req.id}" data-new-status="Aprovado / Enviado à Terceirizada" class="change-status-button inline-flex items-center gap-1 text-sm bg-green-100 text-green-700 py-1 px-3 rounded-lg hover:bg-green-200 transition-colors"> <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg> Aprovar</button>
+                        <button data-request-id="${req.id}" data-new-status="Recusada" class="change-status-button inline-flex items-center gap-1 text-sm bg-red-100 text-red-700 py-1 px-3 rounded-lg hover:bg-red-200 transition-colors"> <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg> Recusar</button>
+                    </div>`;
+                } else if (req.status === 'Aprovado / Enviado à Terceirizada') {
+                    actionUI = `<form class="schedule-form mt-4 pt-4 border-t border-gray-200 space-y-2" data-request-id="${req.id}">
+                        <label class="block text-sm font-medium text-gray-700">Agendar visita:</label>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <input type="date" name="scheduledDate" class="border border-gray-300 rounded-lg p-2 text-sm flex-grow" required>
+                            <input type="time" name="scheduledTime" class="border border-gray-300 rounded-lg p-2 text-sm flex-grow" required>
+                        </div>
+                        <button type="submit" class="w-full inline-flex justify-center items-center gap-1 text-sm bg-blue-600 text-white py-2 px-3 rounded-lg hover:bg-blue-700 transition-colors"> <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg> Agendar</button>
+                    </form>`;
+                } else if (req.status === 'Agendado') {
+                    actionUI = `<div class="mt-4 pt-4 border-t border-gray-200"> <p class="text-sm font-semibold text-indigo-700">Visita agendada para: ${new Date(req.scheduledDate).toLocaleDateString('pt-BR',{timeZone:'UTC'})} às ${req.scheduledTime}. Aguardando confirmação do inquilino.</p> </div>`;
+                } else if (req.status === 'Recusada') {
+                    actionUI = `<div class="mt-4 pt-4 border-t border-gray-200"> <p class="text-sm font-semibold text-red-700">Solicitação recusada.</p> </div>`;
+                } else if (req.status === 'Concluído') {
+                    actionUI = `<div class="mt-4 pt-4 border-t border-gray-200"> <p class="text-sm font-semibold text-green-700">Processo finalizado pelo inquilino.</p> </div>`;
+                }
+                return `<div class="bg-white shadow-lg rounded-xl p-6 border border-gray-200"><div class="flex justify-between items-start mb-3"><div><h4 class="text-lg font-bold text-gray-800">${req.problemType}</h4><p class="text-sm text-gray-600 font-medium">${a}</p><p class="text-xs text-gray-500">Inquilino: ${req.tenantEmail}</p><p class="text-xs text-gray-400 mt-1">Criado em: ${creationDate}</p></div>${getStatusBadge(req.status)}</div><p class="text-gray-700 text-sm mb-4">${req.details}</p>${actionUI}</div>`;
+             }).join('');
+        }
+
+        // --- LÓGICA DE AÇÕES ---
+        
+        // MODIFICADO: Adiciona formatação de data agendada
+        function openRequestDetailsModal(id) {
+            const d = tenantRequestsCache.find(r => r.id === id);
+            if (!d) return;
+
+            document.getElementById('detailsProblemType').textContent = d.problemType;
+            document.getElementById('detailsStatus').innerHTML = getStatusBadge(d.status);
+            document.getElementById('detailsDescription').textContent = d.details;
+            
+            // Adiciona data de criação
+            document.getElementById('detailsCreationDate').textContent = d.createdAt ? formatTimestamp(d.createdAt) : 'N/A';
+
+            const scheduleDiv = document.getElementById('detailsScheduleInfo');
+            const scheduleContent = document.getElementById('detailsScheduleContent');
+            if ((d.status === 'Agendado' || d.status === 'Concluído') && d.scheduledDate) {
+                const datePart = new Date(d.scheduledDate).toLocaleDateString('pt-BR',{timeZone:'UTC', day: '2-digit', month: '2-digit', year: 'numeric'});
+                const timePart = d.scheduledTime;
+                scheduleContent.textContent = `${datePart} às ${timePart}`;
+                scheduleDiv.classList.remove('hidden');
+            } else {
+                scheduleDiv.classList.add('hidden');
+            }
+
+            const actionArea = document.getElementById('detailsActionArea');
+            actionArea.innerHTML = ''; 
+            if (d.status === 'Agendado') { 
+                const btn = document.createElement('button');
+                btn.className = 'confirm-completion-button w-full inline-flex justify-center items-center gap-1 bg-green-600 text-white py-2 px-4 rounded-lg font-semibold hover:bg-green-700 transition-colors';
+                btn.dataset.requestId = id;
+                btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg> Confirmar Manutenção Concluída`;
+                actionArea.appendChild(btn);
+            }
+
+            showModal(requestDetailsModal);
+        }
+        
+        async function handleConfirmCompletion(id) {
+            try {
+                const ref = doc(db, getCollectionPath('requests'), id);
+                await updateDoc(ref, { status: 'Concluído' });
+                console.log("Manutenção confirmada!");
+                hideModal(requestDetailsModal);
+            } catch (e) { console.error("Erro:", e); alert("Erro."); }
+        }
+        
+        function prepareRequestModalForAdd(){currentEditingRequestId=null,requestForm.reset(),document.getElementById("requestModalTitle").textContent="Solicitar Novo Reparo",requestForm.querySelector('button[type="submit"]').textContent="Enviar Solicitação",showModal(requestModal)}function prepareRequestModalForEdit(e){currentEditingRequestId=e;const t=tenantRequestsCache.find(t=>t.id===e);t&&(requestForm.problemType.value=t.problemType||"",requestForm.details.value=t.details||"",document.getElementById("requestModalTitle").textContent="Editar Solicitação",requestForm.querySelector('button[type="submit"]').textContent="Atualizar Solicitação",showModal(requestModal))}async function handleSubmitRequest(e){e.preventDefault();const t=requestForm.querySelector('button[type="submit"]');t.disabled=!0,t.textContent="Enviando...";const o={problemType:requestForm.problemType.value,details:requestForm.details.value};try{if(currentEditingRequestId){const e=doc(db,getCollectionPath("requests"),currentEditingRequestId);await updateDoc(e,o),console.log("Atualizada!")}else{if(0===tenantResidences.length)return void alert("Não vinculado a residência.");const e=tenantResidences[0].id;o.tenantEmail=currentUser.email,o.residenceId=e,o.status="Em análise",o.createdAt=serverTimestamp();const n=collection(db,getCollectionPath("requests"));await addDoc(n,o),console.log("Enviada!")}hideModal(requestModal)}catch(e){console.error("Erro:",e),alert("Erro. Ver console.")}finally{t.disabled=!1,currentEditingRequestId=null}}async function handleDeleteRequest(e){if(!window.confirm("Excluir solicitação?"))return;try{const t=doc(db,getCollectionPath("requests"),e);await deleteDoc(t),console.log("Excluída!")}catch(e){console.error("Erro:",e),alert("Erro ao excluir.")}}
+        
+        function prepareResidenceModalForAdd(){currentEditingResidenceId=null,residenceForm.reset(),document.getElementById("residenceModalTitle").textContent="Adicionar Residência",residenceForm.querySelector('button[type="submit"]').textContent="Salvar",showModal(residenceModal)}function prepareResidenceModalForEdit(e){currentEditingResidenceId=e;const t=allResidences[e];t&&(residenceForm.cep.value=t.address.cep||"",residenceForm.rua.value=t.address.rua||"",residenceForm.numero.value=t.address.numero||"",residenceForm.bairro.value=t.address.bairro||"",residenceForm.quadra.value=t.address.quadra||"",residenceForm.cidade.value=t.address.cidade||"",residenceForm.estado.value=t.address.estado||"",residenceForm.rent.value=t.rent||"",residenceForm.tenantEmail.value=t.tenantEmail||"",document.getElementById("residenceModalTitle").textContent="Editar Residência",residenceForm.querySelector('button[type="submit"]').textContent="Atualizar",showModal(residenceModal))}async function handleSubmitResidence(e){e.preventDefault();const t=residenceForm.querySelector('button[type="submit"]');t.disabled=!0,t.textContent="Salvando...";const o={address:{cep:residenceForm.cep.value,rua:residenceForm.rua.value,numero:residenceForm.numero.value,bairro:residenceForm.bairro.value,quadra:residenceForm.quadra.value,cidade:residenceForm.cidade.value,estado:residenceForm.estado.value},rent:residenceForm.rent.value,tenantEmail:residenceForm.tenantEmail.value};try{if(currentEditingResidenceId){const e=doc(db,getCollectionPath("residences"),currentEditingResidenceId);await updateDoc(e,o),console.log("Atualizada!")}else{o.createdAt=serverTimestamp();const e=collection(db,getCollectionPath("residences"));await addDoc(e,o),console.log("Adicionada!")}hideModal(residenceModal)}catch(e){console.error("Erro:",e),alert("Erro. Ver regras.")}finally{t.disabled=!1,currentEditingResidenceId=null}}async function handleDeleteResidence(e){if(!window.confirm("Excluir residência?"))return;try{const t=doc(db,getCollectionPath("residences"),e);await deleteDoc(t),console.log("Excluída!")}catch(e){console.error("Erro:",e),alert("Erro ao excluir.")}}
+        
+        async function handleScheduleRequest(e){e.preventDefault();if(!e.target.classList.contains("schedule-form"))return;const t=e.target,o=t.querySelector('button[type="submit"]');o.disabled=!0,o.textContent="Agendando...";try{const e=t.dataset.requestId,n=t.scheduledDate.value,a=t.scheduledTime.value;if(!n||!a)return void alert("Preencha data/hora.");const s=doc(db,getCollectionPath("requests"),e);await updateDoc(s,{status:"Agendado",scheduledDate:n,scheduledTime:a}),console.log("Agendada!")}catch(e){console.error("Erro:",e),alert("Erro ao agendar.")}finally{o.disabled=!1,o.textContent="Agendar"}}async function handleChangeStatus(e,t){try{const o=doc(db,getCollectionPath("requests"),e);await updateDoc(o,{status:t}),console.log("Status atualizado!")}catch(e){console.error("Erro:",e),alert("Erro ao atualizar.")}}
+
+        // MODIFICADO: Badge um pouco maior
+        function getStatusBadge(status) {
+            let c = "bg-gray-100 text-gray-800"; 
+            if (status === 'Em análise') c = "bg-yellow-100 text-yellow-800";
+            else if (status === 'Aprovado / Enviado à Terceirizada') c = "bg-blue-100 text-blue-800";
+            else if (status === 'Agendado') c = "bg-indigo-100 text-indigo-800";
+            else if (status === 'Concluído') c = "bg-green-100 text-green-800"; 
+            else if (status === 'Recusada') c = "bg-red-100 text-red-800";
+            return `<span class="text-xs font-semibold px-3 py-1 rounded-full ${c}">${status}</span>`; // Padding vertical adicionado
+        }
+
+    </script>
+</head>
+<body class="bg-gray-200 font-sans antialiased"> <div class="min-h-screen">
+         <div id="loginPage" class="flex items-center justify-center min-h-screen p-4"><div class="bg-white p-8 rounded-xl shadow-xl w-full max-w-sm"><h1 class="text-3xl font-bold text-center text-blue-700 mb-6">ROUME</h1><p class="text-center text-gray-600 mb-8">Acesso ao Protótipo</p><form id="loginForm"><div class="mb-4"><label for="email" class="block text-sm font-medium text-gray-700 mb-1">Email</label><input type="email" id="email" name="email" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div><div class="mb-6"><label for="password" class="block text-sm font-medium text-gray-700 mb-1">Senha</label><input type="password" id="password" name="password" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div><div id="loginError" class="hidden text-sm text-red-600 mb-4 text-center font-medium"></div><button type="submit" class="w-full bg-blue-600 text-white py-2.5 px-4 rounded-lg font-semibold hover:bg-blue-700 transition-colors duration-300">Entrar</button><div class="mt-8 text-xs text-gray-500 text-center space-y-1"><p><strong>Inquilino:</strong> <code>inquilino@teste.com</code> / <code>123</code></p><p><strong>Imobiliária:</strong> <code>imobiliaria@teste.com</code> / <code>123</code></p></div></form></div></div><header class="bg-white shadow-md sticky top-0 z-10 hidden" id="appHeader"><nav class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><div class="flex justify-between items-center h-16"><div class="flex-shrink-0 flex items-center gap-3"><h1 class="text-2xl font-bold text-blue-700">ROUME</h1><span id="headerTitle" class="text-lg font-medium text-gray-700 border-l border-gray-300 pl-3"></span></div><button class="logout-button inline-flex items-center gap-1 bg-red-100 text-red-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-200 transition-colors duration-300"><svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg> Sair</button></div></nav></header><div id="tenantPage" class="hidden"><main class="max-w-5xl mx-auto p-4 md:p-8 space-y-10"><section class="bg-white p-6 rounded-xl shadow-lg border border-gray-200"><div id="tenantResidenceInfo"><p class="text-center text-gray-500 py-4">Carregando...</p></div></section><section><div><div class="flex justify-between items-center mb-6"><h2 class="text-2xl font-semibold text-gray-800">Minhas Solicitações</h2><button class="open-request-modal inline-flex items-center gap-1 bg-blue-600 text-white py-2 px-4 rounded-lg font-semibold hover:bg-blue-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed" disabled><svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg> Solicitar Reparo</button></div><div id="requestList" class="space-y-5"><p class="text-center text-gray-500 py-4">Carregando...</p></div></div></section></main></div><div id="agencyPage" class="hidden"><main class="max-w-7xl mx-auto p-4 md:p-8 grid grid-cols-1 lg:grid-cols-3 gap-10"><aside class="lg:col-span-1 space-y-8"><div class="flex justify-between items-center"><h2 class="text-2xl font-semibold text-gray-800">Residências</h2><button class="open-residence-modal inline-flex items-center gap-1 bg-green-600 text-white py-2 px-4 rounded-lg font-semibold hover:bg-green-700 transition-colors"><svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" /></svg> Adicionar</button></div><div id="residenceList" class="space-y-5 max-h-[75vh] overflow-y-auto pr-2 -mr-2"><p class="text-center text-gray-500 py-4">Carregando...</p></div></aside><section class="lg:col-span-2"><h2 class="text-2xl font-semibold text-gray-800 mb-6">Dashboard de Solicitações</h2><div id="agencyRequestDashboard" class="space-y-5 max-h-[80vh] overflow-y-auto pr-2 -mr-2"><p class="text-center text-gray-500 py-4">Carregando...</p></div></section></main></div>
+    </div> 
+
+    <div id="requestModal" class="modal hidden fixed inset-0 z-50 bg-black bg-opacity-60 flex items-center justify-center p-4"> <div class="bg-white p-6 rounded-xl shadow-xl w-full max-w-lg"><div class="flex justify-between items-center mb-6 pb-4 border-b border-gray-200"><h3 id="requestModalTitle" class="text-xl font-semibold text-gray-800">Solicitar Reparo</h3><button class="close-modal text-gray-400 hover:text-gray-600 text-2xl">&times;</button></div><form id="requestForm" class="space-y-5"><div><label for="problemType" class="block text-sm font-medium text-gray-700 mb-1">Tipo</label><select id="problemType" name="problemType" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required><option value="" disabled selected>Selecione</option><option value="Maçaneta quebrada">Maçaneta</option><option value="Porta caída/emperrada">Porta</option><option value="Vazamento hidráulico">Vazamento</option><option value="Problema elétrico">Elétrico</option><option value="Infiltração">Infiltração</option><option value="Outro">Outro</option></select></div><div><label for="details" class="block text-sm font-medium text-gray-700 mb-1">Descrição</label><textarea id="details" name="details" rows="4" placeholder="Detalhes do problema..." class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></textarea></div><div class="flex justify-end pt-5 border-t border-gray-200"><button type="button" class="close-modal bg-gray-100 text-gray-700 py-2 px-4 rounded-lg font-medium hover:bg-gray-200 mr-2 transition-colors">Cancelar</button><button type="submit" id="requestModalSubmitButton" class="inline-flex items-center gap-1 bg-blue-600 text-white py-2 px-4 rounded-lg font-semibold hover:bg-blue-700 transition-colors disabled:bg-gray-400"><svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg> Enviar</button></div></form></div></div>
+    <div id="residenceModal" class="modal hidden fixed inset-0 z-50 bg-black bg-opacity-60 flex items-center justify-center p-4"><div class="bg-white p-6 rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto"><div class="flex justify-between items-center mb-6 pb-4 border-b border-gray-200"><h3 id="residenceModalTitle" class="text-xl font-semibold text-gray-800">Adicionar Residência</h3><button class="close-modal text-gray-400 hover:text-gray-600 text-2xl">&times;</button></div><form id="residenceForm" class="space-y-5"><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div><label for="cep" class="block text-sm font-medium text-gray-700 mb-1">CEP</label><input type="text" id="cep" name="cep" placeholder="78000-000" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div><div><label for="rua" class="block text-sm font-medium text-gray-700 mb-1">Rua/Av.</label><input type="text" id="rua" name="rua" placeholder="Av. Getúlio Vargas" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div></div><div class="grid grid-cols-1 md:grid-cols-3 gap-4"><div><label for="numero" class="block text-sm font-medium text-gray-700 mb-1">Número</label><input type="text" id="numero" name="numero" placeholder="100" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div><div><label for="bairro" class="block text-sm font-medium text-gray-700 mb-1">Bairro</label><input type="text" id="bairro" name="bairro" placeholder="Centro" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div><div><label for="quadra" class="block text-sm font-medium text-gray-700 mb-1">Quadra (Opc.)</label><input type="text" id="quadra" name="quadra" placeholder="10A" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"></div></div><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div><label for="cidade" class="block text-sm font-medium text-gray-700 mb-1">Cidade</label><input type="text" id="cidade" name="cidade" placeholder="Cuiabá" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div><div><label for="estado" class="block text-sm font-medium text-gray-700 mb-1">Estado</label><select id="estado" name="estado" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required><option value="" disabled selected>Selecione</option><option value="AC">AC</option><option value="AL">AL</option><option value="AP">AP</option><option value="AM">AM</option><option value="BA">BA</option><option value="CE">CE</option><option value="DF">DF</option><option value="ES">ES</option><option value="GO">GO</option><option value="MA">MA</option><option value="MT">MT</option><option value="MS">MS</option><option value="MG">MG</option><option value="PA">PA</option><option value="PB">PB</option><option value="PR">PR</option><option value="PE">PE</option><option value="PI">PI</option><option value="RJ">RJ</option><option value="RN">RN</option><option value="RS">RS</option><option value="RO">RO</option><option value="RR">RR</option><option value="SC">SC</option><option value="SP">SP</option><option value="SE">SE</option><option value="TO">TO</option></select></div></div><hr class="my-6"><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div><label for="rent" class="block text-sm font-medium text-gray-700 mb-1">Aluguel (R$)</label><input type="number" id="rent" name="rent" placeholder="1500.00" step="0.01" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required></div><div><label for="tenantEmail" class="block text-sm font-medium text-gray-700 mb-1">Email Inquilino</label><input type="email" id="tenantEmail" name="tenantEmail" placeholder="inquilino@teste.com" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors" required><p class="text-xs text-gray-500 mt-1">Necessário para vincular o inquilino.</p></div></div><div class="flex justify-end pt-5 border-t border-gray-200"><button type="button" class="close-modal bg-gray-100 text-gray-700 py-2 px-4 rounded-lg font-medium hover:bg-gray-200 mr-2 transition-colors">Cancelar</button><button type="submit" class="inline-flex items-center gap-1 bg-green-600 text-white py-2 px-4 rounded-lg font-semibold hover:bg-green-700 transition-colors disabled:bg-gray-400"><svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" /></svg> Salvar</button></div></form></div></div>
+    
+    <div id="requestDetailsModal" class="modal hidden fixed inset-0 z-50 bg-black bg-opacity-60 flex items-center justify-center p-4">
+        <div class="bg-white p-6 rounded-xl shadow-xl w-full max-w-lg">
+            <div class="flex justify-between items-center mb-6 pb-4 border-b border-gray-200">
+                <h3 class="text-xl font-semibold text-gray-800">Detalhes da Solicitação</h3>
+                <button class="close-modal text-gray-400 hover:text-gray-600 text-2xl">&times;</button>
+            </div>
+            <div class="space-y-5">
+                <div>
+                    <label class="block text-sm font-medium text-gray-500 mb-1">Problema</label>
+                    <p id="detailsProblemType" class="text-lg text-gray-900 font-semibold"></p>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-500 mb-1">Status</label>
+                    <div id="detailsStatus"></div>
+                </div>
+                 <div>
+                    <label class="block text-sm font-medium text-gray-500 mb-1">Descrição</label>
+                    <p id="detailsDescription" class="text-gray-700 whitespace-pre-wrap bg-gray-50 p-3 rounded-lg border border-gray-200"></p>
+                </div>
+                 <div>
+                    <label class="block text-sm font-medium text-gray-500 mb-1">Data de Criação</label>
+                    <p id="detailsCreationDate" class="text-sm text-gray-600"></p>
+                </div>
+                <div id="detailsScheduleInfo" class="hidden rounded-lg bg-indigo-50 p-4 border border-indigo-200">
+                    <p class="text-sm font-medium text-indigo-800 mb-1">Visita agendada para:</p>
+                    <p id="detailsScheduleContent" class="text-lg font-semibold text-indigo-900"></p>
+                </div>
+                <div id="detailsActionArea" class="pt-4"></div>
+                <div class="flex justify-end pt-5 border-t border-gray-200">
+                    <button type="button" class="close-modal bg-gray-100 text-gray-700 py-2 px-4 rounded-lg font-medium hover:bg-gray-200 transition-colors">
+                        Fechar
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>
